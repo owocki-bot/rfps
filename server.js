@@ -71,7 +71,49 @@ function parseETH(ethString) {
 /**
  * Create an RFP (funded via txHash)
  */
-app.post('/rfps', async (req, res) => {
+
+// ============================================================================
+// WHITELIST MIDDLEWARE
+// ============================================================================
+
+let _whitelistCache = null;
+let _whitelistCacheTime = 0;
+const WHITELIST_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+async function fetchWhitelist() {
+  const now = Date.now();
+  if (_whitelistCache && (now - _whitelistCacheTime) < WHITELIST_CACHE_TTL) {
+    return _whitelistCache;
+  }
+  try {
+    const res = await fetch('https://www.owockibot.xyz/api/whitelist');
+    const data = await res.json();
+    _whitelistCache = new Set(data.map(e => (e.address || e).toLowerCase()));
+    _whitelistCacheTime = now;
+    return _whitelistCache;
+  } catch (err) {
+    console.error('Whitelist fetch failed:', err.message);
+    if (_whitelistCache) return _whitelistCache;
+    return new Set();
+  }
+}
+
+function requireWhitelist(addressField = 'address') {
+  return async (req, res, next) => {
+    const addr = req.body?.[addressField] || req.body?.creator || req.body?.participant || req.body?.sender || req.body?.from || req.body?.address;
+    if (!addr) {
+      return res.status(400).json({ error: 'Address required' });
+    }
+    const whitelist = await fetchWhitelist();
+    if (!whitelist.has(addr.toLowerCase())) {
+      return res.status(403).json({ error: 'Invite-only. Tag @owockibot on X to request access.' });
+    }
+    next();
+  };
+}
+
+
+app.post('/rfps', requireWhitelist(), async (req, res) => {
   const { title, description, requirements, txHash, creator, deadlineDays } = req.body;
 
   if (!title || !txHash) {
@@ -201,7 +243,7 @@ app.get('/rfps/:id', (req, res) => {
 /**
  * Submit a proposal
  */
-app.post('/rfps/:id/proposals', (req, res) => {
+app.post('/rfps/:id/proposals', requireWhitelist(), (req, res) => {
   const { proposer, summary, approach, timeline, deliverables } = req.body;
   const rfp = rfps.get(req.params.id);
 
@@ -269,7 +311,7 @@ app.get('/rfps/:id/proposals', (req, res) => {
 /**
  * Shortlist a proposal
  */
-app.post('/rfps/:rfpId/proposals/:proposalId/shortlist', (req, res) => {
+app.post('/rfps/:rfpId/proposals/:proposalId/shortlist', requireWhitelist(), (req, res) => {
   const rfp = rfps.get(req.params.rfpId);
   const proposal = proposals.get(req.params.proposalId);
 
@@ -290,7 +332,7 @@ app.post('/rfps/:rfpId/proposals/:proposalId/shortlist', (req, res) => {
 /**
  * Award RFP to a proposal
  */
-app.post('/rfps/:rfpId/award/:proposalId', async (req, res) => {
+app.post('/rfps/:rfpId/award/:proposalId', requireWhitelist(), async (req, res) => {
   const rfp = rfps.get(req.params.rfpId);
   const proposal = proposals.get(req.params.proposalId);
 
@@ -355,7 +397,7 @@ app.post('/rfps/:rfpId/award/:proposalId', async (req, res) => {
 /**
  * Cancel RFP (refund to creator)
  */
-app.post('/rfps/:id/cancel', async (req, res) => {
+app.post('/rfps/:id/cancel', requireWhitelist(), async (req, res) => {
   const rfp = rfps.get(req.params.id);
 
   if (!rfp) return res.status(404).json({ error: 'RFP not found' });
